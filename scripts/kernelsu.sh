@@ -122,6 +122,10 @@ ksu_install() {
 	if [ -z "$ref" ]; then
 		if ver_ge "$kver" "5.10"; then
 			ref=$modern_ref
+			if [ -z "$ref" ] && [ "$variant" = "kernelsu" ] && is_true "${ENABLE_SUSFS:-false}"; then
+				ref="main"
+				info "SUSFS enabled with KernelSU on kernel ${kver}; defaulting ref to '${ref}' (susfs4ksu tracks main)"
+			fi
 		else
 			ref=$legacy_ref
 			[ -n "$ref" ] && info "kernel ${kver} is pre-GKI; defaulting to ref '${ref}'"

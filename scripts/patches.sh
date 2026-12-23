@@ -81,8 +81,8 @@ patch_path = pathlib.Path(sys.argv[3])
 
 text = ns_path.read_text(encoding="utf-8")
 
-if "susfs_is_current_ksu_domain" in text:
-    print("[SUSFS] fs/namespace.c already contains susfs_is_current_ksu_domain; skipping.")
+if "extern bool susfs_is_current_ksu_domain" in text:
+    print("[SUSFS] fs/namespace.c already declares extern bool susfs_is_current_ksu_domain; skipping.")
     if rej_path.exists():
         rej_path.unlink()
     sys.exit(0)
