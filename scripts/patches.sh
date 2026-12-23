@@ -133,10 +133,13 @@ susfs_apply() {
 		[ -n "$kernel_patch" ] && [ -f "$kernel_patch" ] \
 			|| die "no 50_add_susfs_in_*.patch found in ${kp}"
 
-		try_kernel_patch "$kernel_patch" \
-			|| die "the SUSFS kernel patch did not apply cleanly.
+		( cd "$KERNEL_DIR" && patch -p1 -F 3 --forward < "$kernel_patch" ) || {
+			echo "=== REJECTED FILES ==="
+			find "$KERNEL_DIR" -name "*.rej" -exec echo "--- {} ---" \; -exec cat {} \;
+			die "the SUSFS kernel patch did not apply cleanly.
        This usually means SUSFS_BRANCH does not match your kernel. Detected
        kernel ${kver}, used branch '${branch}'."
+		}
 	fi
 
 	# 3. Patch the KernelSU side -- but only when the variant does not already
