@@ -63,6 +63,113 @@ susfs_next_legacy() {
 	}
 }
 
+# Fallback for trees (e.g. LineageOS SM8650 6.1) where fs/namespace.c Hunk #1
+# fails context matching (missing #include <trace/hooks/blk.h>) even with -F 3.
+susfs_patch_namespace_fallback() {
+	local kernel_patch=$1
+	local ns_file="${KERNEL_DIR}/fs/namespace.c"
+	local rej_file="${KERNEL_DIR}/fs/namespace.c.rej"
+
+	[ -f "$ns_file" ] || die "missing ${ns_file} for SUSFS fallback"
+
+	python3 - "$ns_file" "$rej_file" "$kernel_patch" <<'PY'
+import pathlib, sys
+
+ns_path = pathlib.Path(sys.argv[1])
+rej_path = pathlib.Path(sys.argv[2])
+patch_path = pathlib.Path(sys.argv[3])
+
+text = ns_path.read_text(encoding="utf-8")
+
+if "susfs_is_current_ksu_domain" in text:
+    print("[SUSFS] fs/namespace.c already contains susfs_is_current_ksu_domain; skipping.")
+    if rej_path.exists():
+        rej_path.unlink()
+    sys.exit(0)
+
+def extract_first_hunk_added(lines):
+    added = []
+    hunk_count = 0
+    for line in lines:
+        if line.startswith("@@ "):
+            hunk_count += 1
+            if hunk_count > 1:
+                break
+            continue
+        if hunk_count == 1 and line.startswith("+") and not line.startswith("+++"):
+            added.append(line[1:])
+    return added, hunk_count
+
+def extract_from_full_patch(path):
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    in_ns = False
+    ns_lines = []
+    for line in lines:
+        if line.startswith("diff --git "):
+            if in_ns:
+                break
+            in_ns = " b/fs/namespace.c" in line
+            continue
+        if in_ns:
+            ns_lines.append(line)
+    return extract_first_hunk_added(ns_lines)
+
+added = []
+total_hunks = 0
+if rej_path.exists():
+    rej_lines = rej_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    total_hunks = sum(1 for l in rej_lines if l.startswith("@@ "))
+    added, _ = extract_first_hunk_added(rej_lines)
+    if total_hunks > 1:
+        print(f"[SUSFS] Error: fs/namespace.c.rej has {total_hunks} rejected hunks; refusing to drop hunks.")
+        print("\n".join(rej_lines[:120]))
+        sys.exit(1)
+elif patch_path.exists():
+    added, _ = extract_from_full_patch(patch_path)
+
+if not added:
+    print("[SUSFS] Could not extract Hunk #1 added lines for fs/namespace.c.")
+    sys.exit(1)
+
+if "<linux/susfs_def.h>" in text:
+    added = [l for l in added if "<linux/susfs_def.h>" not in l]
+
+block = "\n".join(added).strip("\n") + "\n\n"
+
+anchors = [
+    ("/* Maximum number of mounts in a mount namespace */", "before"),
+    ("static unsigned int sysctl_mount_max", "before"),
+    ('#include "internal.h"', "after"),
+]
+
+lines = text.splitlines(keepends=True)
+inserted = False
+for anchor, mode in anchors:
+    for idx, line in enumerate(lines):
+        if anchor in line:
+            if mode == "before":
+                lines.insert(idx, block)
+            else:
+                lines.insert(idx + 1, "\n" + block)
+            print(f"[SUSFS] Inserted Hunk #1 {mode} anchor: {anchor} (line {idx + 1})")
+            inserted = True
+            break
+    if inserted:
+        break
+
+if not inserted:
+    print("[SUSFS] None of the fallback anchors matched in fs/namespace.c.")
+    for i, l in enumerate(lines[:100], 1):
+        print(f"{i:3d}: {l}", end="")
+    sys.exit(1)
+
+ns_path.write_text("".join(lines), encoding="utf-8")
+if rej_path.exists():
+    rej_path.unlink()
+sys.exit(0)
+PY
+}
+
 susfs_apply() {
 	local repo=${SUSFS_REPO:-https://gitlab.com/simonpunk/susfs4ksu.git}
 	local branch=${SUSFS_BRANCH:-auto}
@@ -133,34 +240,28 @@ susfs_apply() {
 		[ -n "$kernel_patch" ] && [ -f "$kernel_patch" ] \
 			|| die "no 50_add_susfs_in_*.patch found in ${kp}"
 
-		( cd "$KERNEL_DIR" && patch -p1 -F 3 --forward < "$kernel_patch" ) || {
-			echo "=== REJECTED FILES ==="
-			find "$KERNEL_DIR" -name "*.rej" -exec echo "--- {} ---" \; -exec cat {} \;
-			rm -f "${KERNEL_DIR}/fs/namespace.c.rej"
-			python3 - "${KERNEL_DIR}/fs/namespace.c" <<'PY'
-import sys
-p = sys.argv[1]
-txt = open(p, 'r', encoding='utf-8').read()
-target = '/* Maximum number of mounts in a mount namespace */'
-insert = '''#ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs_def.h>
-#endif // #ifdef CONFIG_KSU_SUSFS
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-extern bool susfs_is_current_ksu_domain(void);
-extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
-
-#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-
-'''
-if target in txt and 'susfs_is_current_ksu_domain' not in txt:
-    txt = txt.replace(target, insert + target, 1)
-    open(p, 'w', encoding='utf-8').write(txt)
-    print("Manually patched fs/namespace.c successfully!")
-else:
-    sys.exit(1)
-PY
-		}
+		if ! try_kernel_patch "$kernel_patch"; then
+			warn "strict SUSFS patch preflight failed; retrying with patch -p1 -F 3 --forward"
+			local patch_rc=0
+			(
+				cd "$KERNEL_DIR" || exit 2
+				patch -p1 -F 3 --forward < "$kernel_patch"
+			) || patch_rc=$?
+			if [ "$patch_rc" -ne 0 ]; then
+				local other_rejs
+				other_rejs=$(cd "$KERNEL_DIR" && find . -name '*.rej' ! -path './fs/namespace.c.rej')
+				if [ -n "$other_rejs" ]; then
+					warn "unexpected patch rejects outside fs/namespace.c:"
+					printf '%s\n' "$other_rejs" >&2
+					die "the SUSFS kernel patch did not apply cleanly.
+       This usually means SUSFS_BRANCH does not match your kernel. Detected
+       kernel ${kver}, used branch '${branch}'."
+				fi
+				info "running fallback insertion for fs/namespace.c Hunk #1"
+				susfs_patch_namespace_fallback "$kernel_patch" \
+					|| die "the SUSFS kernel patch did not apply cleanly (fs/namespace.c fallback failed)."
+			fi
+		fi
 	fi
 
 	# 3. Patch the KernelSU side -- but only when the variant does not already
