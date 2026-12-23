@@ -284,6 +284,17 @@ susfs_apply() {
 		}
 	fi
 
+	# 4. Per susfs4ksu README (Android 14+ GKI): remove protected exports lists
+	#    so stock Wi-Fi/Bluetooth DLKM modules signed by the ROM builder are
+	#    not blocked from loading/exporting symbols.
+	local _pe
+	for _pe in abi_gki_protected_exports_aarch64 abi_gki_protected_exports_x86_64; do
+		if [ -f "${KERNEL_DIR}/android/${_pe}" ]; then
+			rm -f "${KERNEL_DIR}/android/${_pe}"
+			info "removed android/${_pe} (prevents Wi-Fi/BT module failures on GKI)"
+		fi
+	done
+
 	# Record the SUSFS version for the build summary.
 	export_env SUSFS_VERSION "${sv:-unknown}"
 	export_env SUSFS_BRANCH_RESOLVED "$branch"

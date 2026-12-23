@@ -124,6 +124,8 @@ prepare_defconfig() {
 		if [ -f "${KERNEL_DIR}/scripts/setlocalversion" ]; then
 			sed_i 's/-dirty//g' "${KERNEL_DIR}/scripts/setlocalversion"
 		fi
+	elif is_true "${ENABLE_SUSFS:-false}" && [ -f "${KERNEL_DIR}/scripts/setlocalversion" ]; then
+		sed_i 's/-dirty//g' "${KERNEL_DIR}/scripts/setlocalversion"
 	fi
 
 	mkdir -p "${WORKSPACE}/diagnostics"
