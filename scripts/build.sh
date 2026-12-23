@@ -285,6 +285,18 @@ build_kernel() {
 
 	build_make_args
 
+	# On modern Ubuntu runners (glibc 2.43+ C23 const-preserving strchr/strstr),
+	# older vendored libbpf hits -Werror,-Wincompatible-pointer-types-discards-qualifiers
+	# in tools/bpf/resolve_btfids (e.g. libbpf.c:10746 next_path = strchr(s, ':')).
+	if [ -f "${KERNEL_DIR}/tools/lib/bpf/libbpf.c" ] && grep -q 'char \*next_path;' "${KERNEL_DIR}/tools/lib/bpf/libbpf.c"; then
+		sed_i 's/char \*next_path;/const char *next_path;/' "${KERNEL_DIR}/tools/lib/bpf/libbpf.c"
+		info "patched tools/lib/bpf/libbpf.c for C23 const-preserving strchr"
+	fi
+	if [ -f "${KERNEL_DIR}/tools/lib/bpf/Makefile" ] && grep -q 'override CFLAGS += -Werror' "${KERNEL_DIR}/tools/lib/bpf/Makefile"; then
+		sed_i 's/override CFLAGS += -Werror/override CFLAGS += /' "${KERNEL_DIR}/tools/lib/bpf/Makefile"
+		info "disabled -Werror in tools/lib/bpf/Makefile for host tool compatibility"
+	fi
+
 	local base_cc="clang"
 	if is_true "${USE_GCC_COMPILER:-false}"; then
 		base_cc="${GCC_64_PREFIX:-}gcc"
