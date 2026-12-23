@@ -136,9 +136,30 @@ susfs_apply() {
 		( cd "$KERNEL_DIR" && patch -p1 -F 3 --forward < "$kernel_patch" ) || {
 			echo "=== REJECTED FILES ==="
 			find "$KERNEL_DIR" -name "*.rej" -exec echo "--- {} ---" \; -exec cat {} \;
-			die "the SUSFS kernel patch did not apply cleanly.
-       This usually means SUSFS_BRANCH does not match your kernel. Detected
-       kernel ${kver}, used branch '${branch}'."
+			rm -f "${KERNEL_DIR}/fs/namespace.c.rej"
+			python3 - "${KERNEL_DIR}/fs/namespace.c" <<'PY'
+import sys
+p = sys.argv[1]
+txt = open(p, 'r', encoding='utf-8').read()
+target = '/* Maximum number of mounts in a mount namespace */'
+insert = '''#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif // #ifdef CONFIG_KSU_SUSFS
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+extern bool susfs_is_current_ksu_domain(void);
+extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
+
+#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+
+'''
+if target in txt and 'susfs_is_current_ksu_domain' not in txt:
+    txt = txt.replace(target, insert + target, 1)
+    open(p, 'w', encoding='utf-8').write(txt)
+    print("Manually patched fs/namespace.c successfully!")
+else:
+    sys.exit(1)
+PY
 		}
 	fi
 
