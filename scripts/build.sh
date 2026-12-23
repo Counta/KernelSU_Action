@@ -327,6 +327,17 @@ build_kernel() {
 	make -j"$jobs" CC="$base_cc" "${MAKE_ARGS[@]}" "${KERNEL_CONFIG}" \
 		|| die "defconfig generation failed"
 
+	if [ -n "${KERNEL_CONFIG_FRAGMENTS:-}" ]; then
+		local _frag
+		for _frag in ${KERNEL_CONFIG_FRAGMENTS}; do
+			[ -f "${KERNEL_DIR}/arch/${ARCH}/configs/${_frag}" ] || [ -f "${KERNEL_DIR}/kernel/configs/${_frag}" ] \
+				|| die "config fragment not found: ${_frag}"
+			info "merging config fragment: ${_frag}"
+			make -j1 CC="$base_cc" "${MAKE_ARGS[@]}" "$_frag" \
+				|| die "failed to merge config fragment '${_frag}'"
+		done
+	fi
+
 	verify_effective_config "${OUT}/.config"
 
 	if is_true "${DRY_RUN:-false}"; then
